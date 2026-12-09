@@ -1,0 +1,262 @@
+You are an expert full-stack web developer. Build a complete, working, deployable web application called "Smart Presentation Planner" with a real frontend, backend and database. Follow every section below exactly.
+
+==================================================
+0. GROUND RULES (HIGHEST PRIORITY)
+==================================================
+- Do not invent libraries, endpoints, model names, package versions or test results. If something is ambiguous, choose the simplest option and record it in README under "Assumptions".
+- Test results in TESTS.md must come from tests actually run. Paste the real output. If not run, write "NOT RUN". Never write "pass" without running.
+- Build order: (1) UI with temporary in-memory data, checking every page, button and form; (2) backend + DB; (3) connect them; (4) AI/mock feature; (5) polish.
+- Priority tiers:
+  MUST   = four pages, validation, ownership/403, six tests, AI/mock label, README, TESTS.md, seed data and demo logins, deployment.
+  SHOULD = undo/redo, autosave, rehearsal mode, all export formats, time-fix buttons.
+  NICE   = confetti, mascot, onboarding tour, 5 fonts, illustrations.
+  If time runs short, cut NICE first, then SHOULD, and list everything cut in README under "Not completed / not verified".
+- Runtime: Node 20+, React 18, Vite, Express 4. Use current stable versions of other packages and no deprecated APIs.
+- At the end, state exactly what was run and verified, and what was not.
+
+==================================================
+1. PURPOSE (must be achieved exactly)
+==================================================
+Let users create an editable slide outline and a timed speaker plan BEFORE designing a presentation.
+Target users: anyone who gives a presentation - students, teachers, professionals, project teams, founders pitching, speakers, trainers and community groups. Use inclusive, general wording everywhere in the UI, copy, placeholders, templates, seed data and README. Do not assume the user is a student or that the talk is academic.
+
+==================================================
+2. TECH STACK AND ARCHITECTURE
+==================================================
+- Frontend: React + Vite single-page app.
+- Backend: Node.js + Express REST API (JSON in and out).
+- Database: SQLite via better-sqlite3, with schema.sql and a seed script. All SQL lives in a repository layer so the database can be swapped later.
+- The Express server also serves the built frontend, so the app deploys as ONE service with ONE public URL.
+- Data flow: Browser (React) -> api.js client -> Express API (auth, ownership, validation) -> repository layer -> SQLite. The AI feature goes Express -> Gemini API (server-side only).
+- Folder structure: /client (components, pages, hooks, api.js, utils), /server (routes, middleware, validation, repositories, services, db), /shared (validation rules and time utilities used by BOTH client and server), /tests.
+
+==================================================
+3. PAGES (four pages, clear navigation, persistent progress stepper: Setup > Outline > Notes > Export)
+==================================================
+Also provide a Register/Login screen and a welcome screen for signed-out visitors.
+
+A) Presentation Setup
+   - Form fields: topic, audience (free text, e.g. "Board members", "Class of 30", "Conference attendees"), duration_minutes, plus a "My presentations" card list (open, rename, duplicate, delete with confirmation), paginated (default 50). When the list is empty, show a friendly empty state with a "Create your first presentation" button and a "Load sample data" button.
+   - Validation: topic required (3-120 chars); audience required; duration_minutes must be a whole number from 1 to 240.
+   - A zero-minute, negative, decimal, empty or non-numeric duration MUST be rejected with a clear inline error message (client-side AND server-side), and nothing may be saved. This is a required demo scenario.
+
+B) Outline Editor
+   - Add, edit, delete, duplicate and reorder slides (drag-and-drop AND up/down buttons for accessibility).
+   - Each slide: title, bullets (add/remove/reorder), notes, seconds, and an optional presenter name (for team presentations).
+   - Live time-budget bar: total planned time vs. duration, remaining time, over/under/exact status.
+   - "Auto-distribute time" button (algorithm in Section 10).
+   - Undo/redo for the last 20 actions (model in Section 9).
+   - "Suggest Outline" button (Section 8).
+   - "Paste & split into slides" tool (grammar in Section 10).
+   - Per-presenter time summary when presenters are set.
+
+C) Speaker Notes
+   - Per-slide speaker notes editor with word count and estimated speaking time (130 words per minute: estimated seconds = words / 130 * 60) compared with the slide's allotted seconds. Show a warning when estimated seconds > allotted seconds.
+   - Rehearsal mode: countdown timer per slide that advances automatically at 0, with pause/resume, skip and restart controls. Shows ahead/behind schedule (cumulative planned vs. cumulative elapsed time). At the end it shows a summary (planned vs. actual total).
+
+D) Export Preview
+   - Read-only, print-friendly preview of the full plan: topic, audience, duration, slide-by-slide outline, bullets, notes, seconds, cumulative timeline (start/end mm:ss of each slide) and totals.
+   - Export options: Print/Save as PDF (print stylesheet), copy as Markdown, download JSON, download .txt (JSON, Markdown and txt also served by the API).
+   - JSON shape: { topic, audience, duration_minutes, total_seconds, slides:[{sequence,title,bullets[],notes,seconds,presenter,start,end}] }. Markdown: "# topic", metadata lines, then "## N. title (mm:ss)" with bullets and a "Notes:" paragraph. Text export: same content as plain text.
+
+==================================================
+4. DATABASE
+==================================================
+Tables (PDF columns kept exactly; documented additions marked +):
+- users(id, name, email UNIQUE, password_hash)                                   [+ table needed for owner_id]
+- presentations(id, owner_id, topic, audience, duration_minutes)                 [PDF columns only]
+- slides(id, presentation_id, sequence, title, bullets, notes, seconds, presenter) [presenter = + optional column]
+  bullets = JSON array string, default '[]'.
+
+Constraints:
+- NOT NULL on required columns.
+- duration_minutes: CHECK(typeof(duration_minutes)='integer' AND duration_minutes BETWEEN 1 AND 240)
+  (SQLite is loosely typed; without typeof(), 2.5 or '5' would pass.)
+- seconds: CHECK(typeof(seconds)='integer' AND seconds >= 5)
+- FOREIGN KEY presentations.owner_id -> users.id
+- FOREIGN KEY slides.presentation_id -> presentations.id ON DELETE CASCADE
+- UNIQUE(presentation_id, sequence)
+- PRAGMA foreign_keys = ON on every connection.
+
+Renumbering (UNIQUE-safe), inside ONE transaction, after any reorder, insert, duplicate or delete:
+  step 1: UPDATE slides SET sequence = sequence + 100000 WHERE presentation_id = ?
+  step 2: for each slide id in the new order, set sequence = its 1-based position.
+  Never swap two sequence values directly. sequence is always continuous 1..N.
+
+Limits:
+- Max slides = min(60, floor(duration_minutes*60 / 5)). (A 1-minute plan allows at most 12 slides.) Exceeding it returns 400, field "slides".
+- Changing duration_minutes (if valid) never modifies slides automatically; the UI shows the over/under warning with one-click fixes.
+- Max 100 presentations per user.
+
+Rules: parameterized queries only (never string-built SQL).
+
+Seed (npm run seed; idempotent, safe to run repeatedly, never duplicates rows). It creates:
+- 2 demo users with these documented credentials (bcrypt-hashed in the DB):
+    Name "Alex Morgan", email alex@example.com, password Demo@12345
+    Name "Priya Shah",  email priya@example.com, password Demo@12345
+- 3 presentations owned by Alex (general-audience topics, 4-8 slides each, all obeying every rule above):
+    1. A single-speaker talk or workshop (e.g. "Introduction to Time Management", 20 minutes), planned time fits exactly.
+    2. A team project presentation (e.g. "Product Launch Plan", 30 minutes) with presenter names set on slides, so per-presenter totals can be shown.
+    3. A short pitch (e.g. "Community Garden Proposal", 5 minutes).
+  Plus 1 deliberately OVER-TIME example (e.g. "Quarterly Update - over time", total seconds greater than duration) to demonstrate warnings and fixes. This one is the fourth presentation, so there are 4 presentations in total, with 4-8 slides each.
+- Priya starts with 1 small presentation of her own (e.g. "Weekly Team Sync", 10 minutes, 4 slides), so cross-user 403 checks can be demonstrated both ways.
+- A "Load sample data" button in the app (POST /api/sample-data) creates a fresh copy of the sample presentations for the CURRENT logged-in user; it never touches other users' data and respects the 100-presentation limit.
+The seed runs automatically on server start when the database is empty (needed for Render free tier).
+
+==================================================
+5. BACKEND API (all routes under /api)
+==================================================
+- POST /api/auth/register, POST /api/auth/login (bcrypt-hashed passwords; signed JWT in an httpOnly cookie), POST /api/auth/logout, GET /api/auth/me
+- GET /api/health
+- GET, POST /api/presentations   (GET supports ?limit=&offset=)
+- GET, PUT, DELETE /api/presentations/:id
+- POST /api/presentations/:id/duplicate
+- GET, POST /api/presentations/:id/slides
+- PUT, DELETE /api/slides/:id
+- POST /api/slides/:id/duplicate
+- PUT /api/presentations/:id/slides/reorder   (ordered list of slide ids; renumbers in one transaction)
+- PUT /api/presentations/:id/slides/bulk      (replaces the full ordered slide list in one transaction; used by autosave, undo/redo and accepting AI suggestions; validated by the shared module)
+- POST /api/presentations/:id/autofix?mode=trim|distribute   (applies and persists the fix; algorithm in Section 10)
+- POST /api/presentations/:id/suggest         (AI-assisted outline; does NOT write to the DB)
+- GET /api/presentations/:id/export?format=json|md|txt
+- POST /api/sample-data
+- POST /api/selftest   (requires login; see Section 13)
+
+Use consistent status codes (200, 201, 400, 401, 403, 404, 500), a global error handler, and a uniform error body: { error, field, message } (field is null for non-field errors).
+Error semantics (intentional, documented in README): unknown id -> 404; existing id owned by another user -> 403; no/invalid auth -> 401.
+
+==================================================
+6. SERVER-SIDE VALIDATION
+==================================================
+- One shared validation module (in /shared) used by every write route (never trust the UI alone). The client reuses the same rules for instant feedback.
+- Registration: name 1-60 chars, valid email format, password >= 8 chars.
+- Presentation: topic 3-120; audience 1-120; duration_minutes whole number 1-240.
+- duration_minutes is validated on the RAW JSON value: accept only a JSON integer, or a string of digits only (e.g. "45"). Reject 0, negatives, 2.5, "", null, "abc", "1e2", whitespace, NaN, Infinity. Return HTTP 400 { error:"validation_error", field:"duration_minutes", message:"Duration must be a whole number from 1 to 240 minutes." } and write nothing.
+- Slide: title 1-120; bullet 1-200 chars; <= 12 bullets; notes <= 2000; presenter <= 60; seconds whole number >= 5; sequence integrity; slide-count limit from Section 4.
+- Text handling: store the user's raw text (trimmed, length-limited, control characters stripped). Do NOT HTML-escape before storing (avoids double escaping). Escape on output: React's default escaping in the UI, and plain text in md/txt/JSON exports. Never use dangerouslySetInnerHTML.
+
+==================================================
+7. AUTHENTICATION AND PERMISSIONS
+==================================================
+- Every presentation has an owner_id. Anyone can also register their own account.
+- Auth: JWT in an httpOnly, SameSite=Lax cookie (Secure in production), 7-day expiry. Same origin (Express serves the client), no wildcard CORS.
+- Authentication middleware on every /api route except register, login and health.
+- Ownership middleware on every presentation and slide route: owner mismatch -> 403 and the UI shows an "Access denied" screen (with an illustration). Unknown ids -> 404.
+- Opening another user's presentation by URL or id must be blocked by the SERVER, not just hidden in the UI.
+- Login screen with a "Demo user switcher": two buttons (Alex Morgan, Priya Shah) that log in as the two seeded users in one click, so ownership can be demonstrated in the viva. The switcher and the demo-credentials hint on the login screen are shown ONLY when DEMO_MODE=true. When DEMO_MODE=false, they are hidden, and the seed does not run automatically (npm run seed can still be run manually).
+- Security extras: helmet, sensible CORS, rate limiting (stricter on login, register and suggest; the limit for normal API routes must be high enough not to block autosave, and the values are stated in README), no secrets in the client bundle.
+
+==================================================
+8. ASSISTIVE (AI) FEATURE (SERVER-SIDE ONLY)
+==================================================
+- "Suggest Outline" generates a draft outline (titles, bullets, notes, seconds) from topic, audience and duration, for any kind of presentation.
+- Env vars: GEMINI_API_KEY and GEMINI_MODEL. Never hard-code the key or send it to the browser. Do not guess the model ID: .env.example holds a placeholder with the comment "pick a current model ID from the Gemini API models page; if the call returns model-not-found, the app falls back to mock".
+- Call Gemini via the official SDK (@google/genai) or the REST generateContent endpoint, server-side only, with a 15-second timeout, requesting JSON output matching [{title, bullets[], notes, seconds}].
+- Validate the parsed output with the shared module. On missing key, API failure, timeout, bad JSON or failed validation -> automatically use the LABELLED MOCK generator.
+- Scaling (shared util scaleSeconds(slides, durationMinutes)): target = duration_minutes*60. Compute seconds_i * target / sum, floor each, clamp to >= 5, then add/remove the remaining difference one second at a time (largest fractional part first, never going below 5) until the sum equals target exactly. If slides*5 > target, first reduce the slide count to floor(target/5).
+- Mock generator: deterministic, topic-neutral template (Introduction, 2-4 content slides built from topic/audience, Summary, Questions), scaled with the same util.
+- Response: { source: "gemini" | "mock", slides: [...] }.
+- The route does not save anything. The UI shows a preview with Accept / Edit / Discard. Accept calls the bulk endpoint, with a confirmation if slides already exist (never overwrite silently).
+- The UI always shows the badge: "Live AI (Gemini)" or "Mock suggestion - not from a live AI".
+
+==================================================
+9. FRONTEND-TO-BACKEND CONNECTION
+==================================================
+- One API client module (api.js) wraps fetch, handles cookies, parses errors, and is the ONLY place the frontend talks to the server.
+- Every form and button calls this client and shows loading, success and error states. Server validation messages appear inline next to the correct field (using the `field` value).
+- Optimistic UI for reordering, with rollback to the previous snapshot if the server rejects it.
+- Debounced autosave showing "Saving...", "Saved", "Failed - retry"; warn before closing the tab with unsaved changes.
+- Undo/redo: the client keeps a history stack (max 20 snapshots of the slide list) in memory only, cleared on refresh. Each undo/redo applies the snapshot locally, then sends it through the debounced bulk endpoint. Autosave and undo/redo share one save queue (last write wins; a newer save cancels an older pending one).
+- Only theme, font and animation preferences are stored in localStorage; all presentation data comes from the API.
+- Handle 401 (redirect to login), 403 (Access denied screen), 404 (not found screen) and network failure (retry banner) globally.
+
+==================================================
+10. COMPLEX INPUTS AND EDGE CASES
+==================================================
+Time calculations live in /shared and are used by both client and server:
+- Overrun detection: total = sum(seconds); budget = duration_minutes*60; diff = total - budget. Status: "over" (diff>0), "under" (diff<0), "exact" (diff==0). Celebration only on "exact".
+- One-click fixes:
+  * Trim proportionally: scaleSeconds() from Section 8 on current seconds.
+  * Auto-distribute: if time remains, add it to slides weighted by max(1, bullet count); if over, apply trim. The result must satisfy sum === budget and every slide >= 5; if impossible, return 400 with a message about the slide-count limit.
+  * Increase duration: set duration_minutes = min(240, ceil(total/60)); if total/60 exceeds 240, show an error.
+- Paste & split grammar:
+  * A Markdown heading (#), a numbered line ("1." or "1)"), or an ALL-CAPS line ending with ":" starts a new slide (title).
+  * Lines starting with "-", "*", or "•", and indented lines, become bullets of the current slide.
+  * Blank-line-separated plain paragraphs: first line = title, remaining lines = bullets.
+  * Default seconds = max(5, floor(budget / number_of_slides)). Respect all limits; truncate extras and show a notice.
+- Must stay stable with: 1-minute and 240-minute presentations; up to the slide limit with long bullets; empty slides; duplicate titles; special characters, emojis, RTL text, extremely long words (wrap, no layout break), HTML/script tags in text (shown as plain text); team presentations with per-presenter totals; page refresh, accidental tab close, delete with confirmation plus undo; empty, loading and error states on every page.
+
+==================================================
+11. DESIGN AND UX (OWNER'S REQUIREMENTS - FOLLOW EXACTLY)
+==================================================
+Theme and mood: Friendly, fresh, calm and encouraging; light and airy, welcoming to people of any age or profession, never corporate-stiff and never childish.
+
+Color palette (LIGHT, PASTEL):
+- Build the UI on soft, light pastel shades: pale surfaces and backgrounds (e.g. soft cream, mint, sky, lavender, peach, butter-yellow tints). Give each of the four pages its own pastel accent family so sections feel distinct, with a gentle warm/cool pairing.
+- Pastel colors are for backgrounds, cards, bars and illustrations. Text, icons, borders and primary buttons use deeper, richer tones of the same hues so contrast stays readable.
+- Strictly AVOID extreme darks: no pure black (#000) and no near-black backgrounds or text anywhere. Body text uses a deep but soft tone (e.g. dark slate-indigo, not black).
+- Light mode is the default. Dark mode uses a soft, medium-dark muted tone (indigo, slate or plum) with softened pastel accents, never black.
+- Define all colors as CSS variables (design tokens) for light and dark. Maintain WCAG AA (4.5:1 for text, 3:1 for large text and UI components) in both modes, including every page accent on its card background, warning/error/success colors, and disabled states. Include a script (npm run check:contrast) that computes the ratio of every text/background and UI/background token pair and fails if any is below AA; report the real results in README.
+
+Typography:
+- A visible FONT SWITCHER in an appearance menu with at least 5 choices: a rounded friendly font, a clean sans-serif, a handwritten-style font, a classic serif, and a dyslexia-friendly font. Use open-licensed fonts bundled locally (e.g. via @fontsource packages), with no runtime CDN dependency. Apply instantly app-wide and remember the choice.
+
+Layout:
+- CARD-BASED layout throughout: presentations, slides, bullets, time stats, notes and export sections are rounded, softly shadowed cards.
+- Slides in the Outline Editor are draggable cards with a visual seconds timeline.
+- Generous spacing, large touch-friendly buttons.
+
+Creative elements (NICE tier unless noted):
+- ANIMATIONS: gentle card enter/exit transitions, hover/press effects, animated progress and time-budget bars (SHOULD), drag-and-drop motion, soft confetti when a plan fits exactly, a gentle shake on validation errors (SHOULD).
+- ILLUSTRATIONS: friendly inline-SVG illustrations in pastel tones for the welcome screen, empty states, "Access denied" (MUST) and success states, plus a small mascot that gives hints (happy when time fits, worried when over). Use neutral, inclusive characters not tied to students or schools.
+- ICONS: one consistent icon set (lucide-react) on all buttons, cards and navigation.
+- INTERACTIVE: live-updating visuals while typing, playful rehearsal mode (animated countdown ring, ahead/behind indicator), a short onboarding tour, tooltips.
+- Respect prefers-reduced-motion and provide an on/off animation toggle.
+
+Light/dark mode:
+- Clearly visible toggle: light, dark, auto/system. Remember the choice.
+
+General UX:
+- Fully responsive (mobile, tablet, desktop), keyboard accessible, visible focus states, ARIA labels.
+- Every button and form works and gives feedback. No fake or placeholder buttons.
+- Onboarding hints so a first-time user can finish a plan in under 5 minutes.
+- All copy, examples and placeholders use general wording (e.g. "Quarterly update", "Product launch", "Team kickoff", "Workshop"), not school-specific wording.
+
+==================================================
+12. CONFIG, SETUP AND DEPLOYMENT
+==================================================
+- .env.example: PORT, NODE_ENV, JWT_SECRET, GEMINI_API_KEY, GEMINI_MODEL, DATABASE_PATH, CLIENT_ORIGIN, DEMO_MODE. All secrets are placeholders. DEMO_MODE=true shows the demo user switcher and runs the auto-seed on an empty DB.
+- Scripts: npm run dev (client and server together), npm run build, npm start, npm run seed, npm test, npm run check:contrast.
+- README warns that the demo accounts use a publicly documented password, so DEMO_MODE must be set to false (and the demo users removed) before any real use.
+- Deployment target: Render (single Node web service). Build command: npm install && npm run build. Start command: npm start.
+- Render FREE web services have an ephemeral filesystem, so SQLite data is lost on redeploy, restart or idle spin-down. Therefore:
+  * Free tier: with DEMO_MODE=true the server auto-seeds on startup when the DB is empty, so the demo accounts and sample presentations always come back. README states that user-created data does not persist.
+  * Paid tier: attach a persistent disk (e.g. mounted at /var/data) and set DATABASE_PATH=/var/data/app.db.
+- README ends with the public URL placeholder and a smoke-test checklist: /api/health, demo login as Alex, zero-minute rejection, Priya gets 403 on Alex's presentation.
+
+==================================================
+13. TESTING
+==================================================
+- Vitest + supertest, using a temporary/in-memory SQLite DB per run (seeded with the same seed function where the test needs demo users); GEMINI_API_KEY unset so suggest uses the mock path deterministically.
+ (1) POST /api/presentations with duration 0 -> 400, field "duration_minutes", DB row count unchanged. Also table-driven: -5, 2.5, "", "abc", null.
+ (2) Valid presentation -> 201 and persisted for the owner.
+ (3) Reorder -> 200 and sequence is exactly 1..N in the requested order.
+ (4) Overrun: shared util detects over/under (including the seeded over-time example), and POST /autofix?mode=trim makes sum === duration*60 with every slide >= 5.
+ (5) Priya GET/PUT/DELETE on Alex's presentation -> 403; unknown id -> 404; no cookie -> 401.
+ (6) POST /suggest -> source "mock" (documented), slides pass validation, sum === duration*60.
+- In-app "Run self-tests" panel (logged-in users only): calls POST /api/selftest, which runs the same six scenarios against an isolated temporary in-memory DB, so it never reads or writes the real data, and returns [{id, name, passed, detail}]. The panel renders only what the endpoint returns, never hard-coded results.
+
+==================================================
+14. DELIVERABLES TO GENERATE IN THE PROJECT
+==================================================
+- The fully working app with all four pages, backend and database, with seed data and demo logins.
+- README.md: project description (general audience); architecture diagram (Mermaid or text: Browser -> Express API -> SQLite, and Express -> Gemini); setup and seed instructions (including the demo credentials above); how presentations are stored (schema, constraints, storage method); the permissions model (401/403/404 semantics); validation rules; deployment steps; rate-limit values; a clear statement of whether the assistive feature uses a live API or a labelled mock (live Gemini when the key is set, otherwise labelled mock); "Assumptions"; "Not completed / not verified"; and a "Viva notes" section.
+- Viva notes: how the app achieves "Create an editable slide outline and timed speaker plan before designing a presentation", how server-side validation and ownership checks work, plus 6-8 likely Q&As (why SQLite, why server-side validation, 401 vs 403 vs 404, how UNIQUE-safe renumbering works, how scaling guarantees the exact total, why the API key stays server-side, why demo accounts are gated by DEMO_MODE).
+- TESTS.md: the SIX test cases in a table (ID, scenario, steps, expected, actual, pass/fail) with REAL results from the run.
+- DELIVERABLES_CHECKLIST.md: manual items the owner must do (the AI cannot produce them): live URL, screenshots of Presentation Setup and Export Preview, a short demo video of the zero-minute rejection (with scripted steps starting from the demo switcher), and noting which AI mode (Gemini or mock) was active.
+
+==================================================
+15. CODE QUALITY AND FINAL CHECK
+==================================================
+- Clean, modular code, with comments where logic is non-obvious; no console errors; handle all async failures.
+- Before finishing: confirm the seed creates exactly the users and presentations described, that DEMO_MODE=false hides the switcher and credentials hint, and that no student-only wording or near-black colors remain. Review every page, button and form, run the tests and the contrast check, fix issues, and list anything not completed or not verified.
