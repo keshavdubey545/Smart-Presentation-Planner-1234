@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import express from 'express';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { openDatabase } from './server/db/connection.ts';
 import { seedDatabase } from './server/db/seed.ts';
@@ -25,12 +26,36 @@ async function startServer() {
   }
 
   const app = createApp(db);
+  const httpServer = http.createServer(app);
 
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
+    const enableHmr =
+      process.env.ENABLE_HMR === 'true' && process.env.DISABLE_HMR !== 'true';
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: enableHmr ? true : false,
+        ws: enableHmr ? { server: httpServer } : false,
+        watch: enableHmr ? {} : null,
+      },
       appType: 'spa',
+      plugins: enableHmr
+        ? []
+        : [
+            {
+              name: 'disable-vite-ws-when-hmr-off',
+              enforce: 'post',
+              transform(code, id) {
+                if (id.includes('vite/dist/client/client.mjs')) {
+                  return code.replace(
+                    'transport.connect(createHMRHandler(handleMessage));',
+                    '/* HMR disabled: WebSocket connection skipped */'
+                  );
+                }
+              },
+            },
+          ],
     });
     app.use(vite.middlewares);
   } else {
@@ -46,7 +71,7 @@ async function startServer() {
     });
   }
 
-  app.listen(port, '0.0.0.0', () => {
+  httpServer.listen(port, '0.0.0.0', () => {
     console.log(
       `Smart Presentation Planner listening on http://0.0.0.0:${port} (${isProd ? 'production' : 'development'}, DEMO_MODE=${isDemoMode()})`
     );
