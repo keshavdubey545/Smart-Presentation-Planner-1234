@@ -31,15 +31,39 @@ export function createApp(db: Database.Database, options: CreateAppOptions = {})
 
   // Strict origin-checked CORS with credentials (never wildcard *)
   const configuredOrigin = process.env.CLIENT_ORIGIN?.trim();
+  const appUrlOrigin = (() => {
+    try {
+      return process.env.APP_URL ? new URL(process.env.APP_URL).origin : '';
+    } catch {
+      return '';
+    }
+  })();
+  const sharedUrlOrigin = appUrlOrigin.startsWith('https://ais-dev-')
+    ? appUrlOrigin.replace('https://ais-dev-', 'https://ais-pre-')
+    : '';
   const isOriginAllowed = (origin: string, reqHost?: string | string[]): boolean => {
     const allowedOrigins = new Set<string>([
       'http://localhost:3000',
       'http://127.0.0.1:3000',
+      'http://localhost:8080',
+      'http://127.0.0.1:8080',
     ]);
     if (configuredOrigin) allowedOrigins.add(configuredOrigin);
-    if (typeof reqHost === 'string' && reqHost) {
-      allowedOrigins.add(`http://${reqHost}`);
-      allowedOrigins.add(`https://${reqHost}`);
+    if (appUrlOrigin) allowedOrigins.add(appUrlOrigin);
+    if (sharedUrlOrigin) allowedOrigins.add(sharedUrlOrigin);
+    const hosts = Array.isArray(reqHost)
+      ? reqHost
+      : typeof reqHost === 'string'
+        ? reqHost.split(',').map((h) => h.trim()).filter(Boolean)
+        : [];
+    for (const host of hosts) {
+      allowedOrigins.add(`http://${host}`);
+      allowedOrigins.add(`https://${host}`);
+      const hostNoPort = host.split(':')[0];
+      if (hostNoPort && hostNoPort !== host) {
+        allowedOrigins.add(`http://${hostNoPort}`);
+        allowedOrigins.add(`https://${hostNoPort}`);
+      }
     }
     return allowedOrigins.has(origin);
   };
@@ -51,7 +75,7 @@ export function createApp(db: Database.Database, options: CreateAppOptions = {})
         if (!origin || isOriginAllowed(origin, requestHost)) {
           callback(null, true);
         } else {
-          callback(new Error('CORS origin not allowed'));
+          callback(null, false);
         }
       },
       credentials: true,
@@ -62,6 +86,10 @@ export function createApp(db: Database.Database, options: CreateAppOptions = {})
   app.use('/api', (req, res, next) => {
     const method = req.method.toUpperCase();
     if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') {
+      next();
+      return;
+    }
+    if (req.headers['sec-fetch-site'] === 'same-origin') {
       next();
       return;
     }
