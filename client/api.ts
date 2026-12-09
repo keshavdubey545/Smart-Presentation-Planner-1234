@@ -66,10 +66,14 @@ async function requestJson<T>(url: string, init: RequestInit = {}): Promise<T> {
   if (!response.ok) {
     const errBody =
       parsed && typeof parsed === 'object' ? (parsed as Partial<ApiErrorBody>) : undefined;
+    const fallbackMessage =
+      response.status === 404
+        ? 'Backend API endpoint is unavailable (HTTP 404). Make sure the Express server is running and refresh.'
+        : `Request failed with status ${response.status}`;
     throw new ApiError(
       response.status,
       errBody?.error || `http_${response.status}`,
-      errBody?.message || `Request failed with status ${response.status}`,
+      errBody?.message || fallbackMessage,
       errBody?.field ?? null,
       false
     );

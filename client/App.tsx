@@ -111,7 +111,20 @@ export default function App() {
     setBooting(true);
     setNetworkError(null);
     try {
-      const health = await api.getHealth();
+      let health;
+      try {
+        health = await api.getHealth();
+      } catch (firstErr) {
+        if (
+          firstErr instanceof ApiError &&
+          (firstErr.isNetworkError || [404, 502, 503].includes(firstErr.status))
+        ) {
+          await new Promise((r) => setTimeout(r, 750));
+          health = await api.getHealth();
+        } else {
+          throw firstErr;
+        }
+      }
       setDemoMode(Boolean(health.demoMode));
       try {
         const me = await api.getMe();
